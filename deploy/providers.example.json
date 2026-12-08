@@ -13,10 +13,12 @@
     "capture_channels 的 want_model 优先级最高，可绕过该兼容逻辑。",
     "",
     "未降 Flash 的 max_context_window：boss-v4-pipeline.py:429 本地 prompt 预算 36000 字符",
-    "+ max_tokens 16000 ≈ 52000 token，降到 32768 会截断 BOSS 评分链路。需单独评估。"
+    "+ max_tokens 16000 ≈ 52000 token，降到 32768 会截断 BOSS 评分链路。需单独评估。",
+    "2026-12-08 修复：omlx 两条本地档位均已下线（Qwen3.8-Flash-Next-oQ4e-mtp / Qwen3-8B-mlx-4bit 均 HTTP 404，实测 30min 任务每轮全链失败、0 条事实）。改为 omlx:Qwen4-35B-A3B-oQ6e-mtp（实测 HTTP 200），云端两档保持原序。",
+    "2026-12-08 晚修复：重新下载 mlx-community/Qwen3-8B-4bit（4.60GB，24 线程分段续传绕过单连接限速），omlx 重启后发现并加载，实测 HTTP 200 且抽取 2 条事实、无 reasoning_content 泄漏。恢复 omlx:Qwen3-8B-mlx-4bit 作二级本地兜底，本地重新两级。"
   ],
   "capture_channels": [
-    "omlx:Qwen3.8-Flash-Next-oQ4e-mtp",
+    "omlx:Qwen4-35B-A3B-oQ6e-mtp",
     "omlx:Qwen3-8B-mlx-4bit",
     "bailian:qwen4-max-preview",
     "bailian:qwen3.8-flash"

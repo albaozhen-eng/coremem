@@ -444,7 +444,7 @@ _LLM_PROVIDERS = {
     "omlx": {
         "name": "local-omlx-flash",          # _llm_chat 与回归测试按此名识别本地通道
         "base": "http://127.0.0.1:9999/v1",
-        "models": ["Qwen3.8-Flash-Next-oQ4e-mtp"],
+        "models": ["Qwen4-35B-A3B-oQ6e-mtp", "Qwen3-8B-mlx-4bit"],
         "local": True,                        # 本地服务：无配额、无 402，key 只是占位
         "key": "omlx-local",
     },
