@@ -64,6 +64,10 @@ SCORE_RERANK_COEFFICIENT = 0.25
 DAILY_LOG_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}.*\.md$")
 FRONTMATTER_RE = re.compile(r'^---\s*\n(.*?)\n---', re.DOTALL)
 
+# 2026-12-08：已撤销状态标记。只认「[已撤销]」后跟空白/行尾的**标记**，
+# 不认句子中间的引用（如「就地标记[已撤销]是文档认可的合法改写」这类正常事实）。
+_RETIRED_MARK = re.compile(r"\[已撤销\](?:\s|$)")
+
 STOPWORDS = set("""
 怎么 如何 什么 为什么 请问 帮我 一下 这个 那个 哪个 哪里 多少 几个 是否 能否
 可以 应该 需要 现在 今天 昨天 明天 时候 的话 我们 你们 他们 大家
@@ -310,11 +314,15 @@ def search_sessions(keyword: str, hours: int = DEFAULT_HOURS,
     return results[:max_results]
 
 
-def search_daily_logs(keyword: str, max_results: int = 10) -> list[dict]:
+def search_daily_logs(keyword: str, max_results: int = 10, include_retired: bool = False) -> list[dict]:
     """L1 检索（W3-5b：行级 + IDF）
     L1 的事实是「一行一条」，所以按行建索引、按行打分：
       score(line) = Σ log(1 + N/(1+df(t)))  —— 稀有词权重高
     这样长文件不会因为"哪里都出现过"而霸榜，返回的也就是证据行本身。
+
+    2026-12-08：被就地标记「[已撤销] 」的行是已作废事实，默认跳过
+    （不把旧事实回进 agent 上下文，避免新旧打架）；include_retired=True 时
+    才召回并打标 retired，保留显式查历史的能力。
     """
     tokens = split_tokens(keyword)
     if not tokens or not MEMORY_DIR.exists():
@@ -357,23 +365,29 @@ def search_daily_logs(keyword: str, max_results: int = 10) -> list[dict]:
             present = [t for t in tokens if t.lower() in lcl]
             if not present:
                 continue
+            retired = bool(_RETIRED_MARK.search(line))
+            if retired and not include_retired:
+                continue   # 2026-12-08：已撤销行默认不回进 agent 上下文
             score = sum(weights[t] for t in present) + 0.3 * (len(present) - 1)
-            hits.append((score, f.name, i, line))   # P1：存带扩展名的文件名，供 file 字段与回指使用
+            hits.append((score, f.name, i, line, retired))   # P1：存带扩展名的文件名，供 file 字段与回指使用
     hits.sort(key=lambda x: -x[0])
 
     out = []
-    for score, fname, lineno, line in hits[:max_results]:
+    for score, fname, lineno, line, retired in hits[:max_results]:
         text = line.strip()
         if len(text) > 600:
             text = text[:600] + "…"
-        out.append({
+        row = {
             "file": f"{fname}:{lineno}",   # P1：带 .md 扩展名，与 golden 锚点格式一致
             "role": "log",
             "prov_class": "source",        # P2：L1 就是事实源本身
             "content": text,
             "ts": None,
             "hits": round(score, 2),
-        })
+        }
+        if retired:
+            row["retired"] = True
+        out.append(row)
     return out
 
 
@@ -863,7 +877,7 @@ def result_to_json(r: dict) -> dict:
     # provenance 字段必须显式透传：这个函数是白名单式的，漏掉就等于整条链路空转。
     # （P1/P2 都曾在这里被静默丢弃：search_plugmem 里加好了字段，输出时却没了。）
     for k in ("source_line", "prov_sha", "prov_session_id", "prov_class", "node_id",
-              "layer", "confidence", "event_time"):
+              "layer", "confidence", "event_time", "retired"):
         if k in r:
             out[k] = r[k]
     return out
@@ -887,8 +901,9 @@ def print_results(results: list[dict], max_out: int = 15):
             continue
         seen.add(key)
         tag = {"user": "🧑", "assistant": "🤖", "log": "📄", "fact": "💾", "system": "ℹ️"}.get(r.get("role", ""), "•")
+        retired = "♻️[已撤销] " if r.get("retired") else ""
         ts_str = format_ts(r.get("ts"))
-        print(f"{count+1}. {tag} [{ts_str}] {r.get('content','')[:220]}")
+        print(f"{count+1}. {tag} [{ts_str}] {retired}{r.get('content','')[:220]}")
         print(f"   📁 {r.get('file')}")
         print()
         count += 1
@@ -964,7 +979,7 @@ def collapse_near_duplicates(rows: list[dict], query: str, threshold: float = 0.
     return out
 
 
-def do_search_all(keyword: str, hours: int, exclude: set) -> dict:
+def do_search_all(keyword: str, hours: int, exclude: set, include_retired: bool = False) -> dict:
     kw = normalize_query(keyword)          # W3-3：子串层用改写后的检索词
     skills = search_skills(keyword, max_results=5)
     pm = search_plugmem(keyword, max_results=10)
@@ -972,7 +987,7 @@ def do_search_all(keyword: str, hours: int, exclude: set) -> dict:
     pm = collapse_near_duplicates(pm, keyword)[:5]
     pm, time_gate_applied = apply_time_gate(pm, keyword)
     sess = search_sessions(kw, hours=hours, max_results=10, exclude_sessions=exclude)
-    logs = search_daily_logs(kw, max_results=5)
+    logs = search_daily_logs(kw, max_results=5, include_retired=include_retired)
     facts = search_fact_files(kw, max_results=5)
     total = len(skills) + len(pm) + len(sess) + len(logs) + len(facts)
     return {"skills": skills, "pm": pm, "sess": sess, "logs": logs, "facts": facts, "total": total, "time_gate_applied": time_gate_applied}
@@ -995,7 +1010,7 @@ def cmd_search(args):
 def cmd_all(args):
     exclude = set(args.exclude_session.split(",")) if args.exclude_session else set()
     t0 = time.time()
-    data = do_search_all(args.keyword, args.hours, exclude)
+    data = do_search_all(args.keyword, args.hours, exclude, include_retired=args.include_retired)
     elapsed = int((time.time() - t0) * 1000)
 
     scores = load_scores()
@@ -1145,6 +1160,8 @@ def main():
     a.add_argument("--hours", type=int, default=DEFAULT_HOURS)
     a.add_argument("--exclude-session", type=str, default=None)
     a.add_argument("--json", action="store_true", help="JSON 输出")
+    a.add_argument("--include-retired", action="store_true",
+                   help="召回被就地标记 [已撤销] 的 L1 历史行（默认跳过）")
 
     t = sub.add_parser("test", help="黄金回归集")
 
