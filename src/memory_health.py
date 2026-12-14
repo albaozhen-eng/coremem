@@ -669,8 +669,10 @@ def probe_unresolved():
     """
     rows = mo_common.read_jsonl(mo_common.LEDGER)
     if not rows:
-        return mo_common.check("unresolved", "未决集合（全量账本）", "green", 0, "条",
-                               "账本尚无数据", record_only=True)
+        return {**mo_common.check("unresolved", "未决集合（全量账本）", "green", 0, "条",
+                                  "账本尚无数据", record_only=True),
+                "source_verification_failed": {"count": 0, "sample_refs": []},
+                "index_pending": {"count": 0, "sample_refs": []}}
     latest = {}
     for r in rows:
         ref = r.get("ref")
@@ -699,17 +701,20 @@ def probe_unresolved():
             # L1 安全但 L2 没落地 → 索引待补，与数据丢失分开计
             index_pending.append(ref)
 
-    if data_loss:
-        return mo_common.check("unresolved", "未决集合（全量账本）", "red", len(data_loss), "条",
-                               f"事实源核验失败（真丢失）{len(data_loss)} 条：{sorted(data_loss)[:3]}"
-                               f"；索引待补 {len(index_pending)} 条")
-    detail = f"事实源核验失败 0 条；索引待补 {len(index_pending)} 条"
-    if index_pending:
-        detail += f"（L1 已核验，非数据丢失）：{sorted(index_pending)[:3]}"
-    # 索引待补不是数据丢失 → 记黄但不红；为空则绿
-    level = "yellow" if index_pending else "green"
-    return mo_common.check("unresolved", "未决集合（全量账本）", level,
-                           len(index_pending), "条", detail)
+    source_refs, index_refs = sorted(data_loss)[:3], sorted(index_pending)[:3]
+    # Preserve the legacy red marker while older Pi extensions are still loaded.
+    detail = (f"事实源核验失败（真丢失）{len(data_loss)} 条" if data_loss
+              else "事实源核验失败 0 条")
+    if source_refs:
+        detail += f"：{source_refs}"
+    detail += f"；索引待补 {len(index_pending)} 条"
+    if index_refs:
+        detail += f"（L1 已核验，非数据丢失）：{index_refs}"
+    level = "red" if data_loss else "yellow" if index_pending else "green"
+    return {**mo_common.check("unresolved", "未决集合（全量账本）", level,
+                              len(data_loss) if data_loss else len(index_pending), "条", detail),
+            "source_verification_failed": {"count": len(data_loss), "sample_refs": source_refs},
+            "index_pending": {"count": len(index_pending), "sample_refs": index_refs}}
 
 
 def probe_write_fidelity():

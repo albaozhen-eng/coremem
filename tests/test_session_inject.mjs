@@ -15,7 +15,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const FAILS = [];
 function check(name, cond, detail = "") {
@@ -30,16 +30,9 @@ fs.mkdirSync(DIR, { recursive: true });
 const FILE = path.join(DIR, "memory-health.json");
 const STAMP = path.join(DIR, ".reconcile-stamp.json");
 
-const extPath = path.join(os.homedir.call(null) === TMP ? TMP : process.cwd(), "_");
-// 用真实仓库里的扩展文件（不受 HOME 改写影响）
-const REAL = path.join(process.cwd(), "..", ".pi", "agent", "extensions", "memory-health.ts");
-const SRC = fs.existsSync(REAL)
-  ? REAL
-  : path.join(process.env.PI_EXT_DIR || "", "memory-health.ts");
-if (!fs.existsSync(SRC)) {
-  console.log("  [SKIP] 找不到扩展源码，设 PI_EXT_DIR 指向其目录");
-  process.exit(0);
-}
+const SRC = process.env.PI_EXT_DIR
+  ? path.join(process.env.PI_EXT_DIR, 'memory-health.ts')
+  : fileURLToPath(new URL('../deploy/pi-extension/memory-health.ts', import.meta.url));
 // 复制到临时目录再 import，避免 HOME 改写影响模块解析
 const LOCAL = path.join(TMP, "memory-health.ts");
 fs.copyFileSync(SRC, LOCAL);
@@ -108,7 +101,14 @@ check("不出现百分比", !/\d+(\.\d+)?%/.test(c ?? ""));
 
 setup({ stamp: fresh, checks: unresRed });
 c = inject();
-check("真丢失单独措辞且点名 ref", /真丢失/.test(c ?? "") && /2099-01-01\.md:77777/.test(c ?? ""));
+check("旧报告不从样本猜总数", /总数未知/.test(c ?? "") && /2099-01-01\.md:77777/.test(c ?? ""));
+
+setup({ stamp: fresh, checks: [{ ...unresRed[0],
+  source_verification_failed: { count: 1, sample_refs: ["2099-01-01.md:77777"] },
+  index_pending: { count: 15, sample_refs: ["2026-01-01.md:1", "2026-01-01.md:2", "2026-01-01.md:3"] },
+}] });
+c = inject();
+check("混合状态同时报总数，展示样本不充当总数", /事实源核验失败.*1 条/.test(c ?? "") && /索引待补 15 条.*3\/15/.test(c ?? ""));
 
 console.log("=== 探针崩溃必须报 ===");
 setup({ stamp: fresh, checks: [{ id: "kis", label: "kis（探针自身异常）", level: "red", value: null, detail: "探针抛出 RuntimeError" }] });

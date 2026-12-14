@@ -35,7 +35,15 @@ type Check = {
   value: number | null;
   unit?: string;
   detail?: string;
+  source_verification_failed?: Bucket;
+  index_pending?: Bucket;
 };
+type Bucket = { count: number; sample_refs: string[] };
+function validBucket(b: Bucket | undefined): b is Bucket {
+  return Boolean(b && Number.isSafeInteger(b.count) && b.count >= 0 &&
+    Array.isArray(b.sample_refs) && b.sample_refs.length <= b.count &&
+    b.sample_refs.every(ref => typeof ref === "string" && /^\d{4}-\d{2}-\d{2}\.md:\d+$/.test(ref)));
+}
 
 /** 从 detail 里抽出具体 ref（形如 2026-11-16.md:637）。 */
 function extractRefs(detail: string): string[] {
@@ -72,11 +80,13 @@ export default function (pi: ExtensionAPI) {
     } catch {
       /* 读不到就按失活处理，下面统一报 */
     }
-    const checks = health.checks ?? [];
+    const malformed = !Array.isArray(health?.checks);
+    const checks = malformed ? [] : health.checks!;
     const unres = checks.find((c) => c.id === "unresolved");
     const detail = String(unres?.detail ?? "");
     const refs = extractRefs(detail);
-    const dataLoss = /事实源核验失败（真丢失）/.test(detail);
+    const source = unres?.source_verification_failed;
+    const pending = unres?.index_pending;
 
     // 探针自身崩溃也算未决（不能因为探针挂了就说没事）
     const crashed = checks.filter((c) => /探针自身异常/.test(c.label ?? ""));
@@ -90,12 +100,16 @@ export default function (pi: ExtensionAPI) {
           : `- 对账已 ${age.toFixed(0)}h 未成功完成（阈值 ${MAX_AGE_H}h）：**检查失活**，不代表系统正常`,
       );
     }
-    if (dataLoss) {
-      parts.push(`- **事实源核验失败（真丢失）**：${refs.slice(0, MAX_REFS).join(", ")}`);
-    } else if (refs.length > 0) {
-      parts.push(
-        `- 索引待补 ${refs.length} 条（L1 已核验，**不是数据丢失**）：${refs.slice(0, MAX_REFS).join(", ")}`,
-      );
+    if (malformed) parts.push("- 未决报告缺失或损坏：**无法证明健康**。");
+    if (validBucket(source) && validBucket(pending)) {
+      const sample = (b: Bucket) => b.sample_refs.length
+        ? `（展示 ${Math.min(b.sample_refs.length, MAX_REFS)}/${b.count}）：${b.sample_refs.slice(0, MAX_REFS).join(", ")}`
+        : "（无引用样本）";
+      if (source.count) parts.push(`- **事实源核验失败** ${source.count} 条${sample(source)}`);
+      if (pending.count) parts.push(`- 索引待补 ${pending.count} 条（L1 已核验，**不是数据丢失**）${sample(pending)}`);
+    } else if (unres && (unres.level !== "green" || refs.length > 0 || source !== undefined || pending !== undefined)) {
+      const issue = unres.level === "red" ? "事实源核验异常或状态未知" : "索引待补（不是数据丢失）或状态未知";
+      parts.push(`- ${issue}，总数未知（旧版或无效报告）${refs.length ? `；样本：${refs.slice(0, MAX_REFS).join(", ")}` : ""}`);
     }
     if (crashed.length > 0) {
       parts.push(`- 探针自身崩溃 ${crashed.length} 个：${crashed.map((c) => c.id).join(", ")}`);
