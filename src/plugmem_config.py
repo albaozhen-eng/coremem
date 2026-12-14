@@ -72,6 +72,11 @@ def session_status(session_id, timeout=10):
     headers = {"X-API-Key": cfg["api_key"]} if cfg["api_key"] else {}
     try:
         with _req.urlopen(_req.Request(url, headers=headers), timeout=timeout) as r:
-            return _json.loads(r.read()).get("count", 0), None
+            payload = _json.loads(r.read())
+            count = payload.get("count")
+            if (payload.get("session_id") != session_id or payload.get("graph_id") != cfg["graph_id"]
+                    or type(count) is not int or count < 0):
+                return None, "invalid session status response"
+            return count, None
     except Exception as e:  # noqa: BLE001
         return None, f"{type(e).__name__}: {e}"
