@@ -65,7 +65,29 @@ def check(cid, label, age, warn, red, detail="", unit="h"):
     }
 
 
+CAPTURE_STATE = mo_common.DATA_DIR / "memory_capture_state.json"
+
+
 def probe_capture():
+    """Prefer structured last-success state; fall back to log mtime for old installs."""
+    try:
+        state = json.loads(CAPTURE_STATE.read_text(encoding="utf-8"))
+        last = state.get("capture_last") or {}
+        if last.get("success_at"):
+            try:
+                dt = datetime.fromisoformat(last["success_at"])
+                age = (datetime.now().astimezone() - dt.astimezone()).total_seconds() / 3600
+            except (TypeError, ValueError):
+                age = None
+            detail = (f"最近成功捕获 {last.get('success_at')}"
+                      f"（processed={last.get('processed', 0)}, facts={last.get('facts', 0)}）")
+            c = check("capture", "捕获心跳（30min job）", age, 1.5, 6, detail)
+            if last.get("stopped_on_failure") or int(last.get("failure_streak") or 0) >= 3:
+                c["level"] = "red"
+                c["detail"] = f"最近一次捕获连续失败停止：{detail}"
+            return c
+    except (OSError, ValueError, TypeError):
+        pass
     a = age_h(CAPTURE_LOG)
     return check("capture", "捕获心跳（30min job）", a, 1.5, 6, "memory_capture_30m.log 的 mtime")
 
@@ -526,6 +548,19 @@ def probe_dup_guard():
     for r in rows:
         if r.get("ref") in unacked and _ret(r) and r.get("ts", "") >= unacked[r["ref"]].get("seen", ""):
             unacked.pop(r["ref"], None)
+    # Latest verified state wins: a later ok proves the write landed, so an earlier
+    # missing entry must not remain a permanent red alert. A newer missing still wins.
+    latest = {}
+    for i, r in enumerate(rows):
+        ref = r.get("ref")
+        if ref and r.get("l2_status"):
+            key = (str(r.get("ts") or ""), i)
+            if ref not in latest or key > latest[ref][0]:
+                latest[ref] = (key, r)
+    for ref in list(unacked):
+        cur = latest.get(ref, (None, None))[1]
+        if cur and cur.get("l2_status") == "ok":
+            unacked.pop(ref, None)
     try:
         STATE.write_text(json.dumps(unacked, ensure_ascii=False, indent=1))
     except OSError:
@@ -554,6 +589,12 @@ def probe_dup_guard():
     bad = []
     hints = []
     for r in sample:
+        _ref = r.get("ref")
+        _cur = latest.get(_ref, (None, None))[1] if _ref else None
+        if (_cur and _cur.get("l2_status") == "ok"
+                and str(_cur.get("ts") or "") >= str(r.get("ts") or "")):
+            ok += 1
+            continue
         cnt, err = session_status(r["l2_session_id"])
         if cnt is None:
             unknown += 1

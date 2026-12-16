@@ -49,7 +49,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--n", type=int, default=60, help="每类抽多少条")
     ap.add_argument("--out", default="/tmp/p3/l2-kis.json")
+    ap.add_argument("--ids-file", help="冻结题集：JSON {class: [semantic_id, ...]}，保证跨轮同题可比")
     args = ap.parse_args()
+    frozen = json.loads(Path(args.ids_file).read_text()) if args.ids_file else None
     cfg = plugmem_cfg(); G = cfg["graph_id"]
     H = {"X-API-Key": cfg["api_key"]} if cfg["api_key"] else {}
     def get(p):
@@ -79,7 +81,11 @@ def main():
 
     results = []
     for cls, pool in pools.items():
-        picked = pool[:args.n]
+        if frozen is not None:
+            by_id = {x["id"]: x for x in pool}
+            picked = [by_id[i] for i in frozen.get(cls, []) if i in by_id]
+        else:
+            picked = pool[:args.n]
         found = 0
         for item in picked:
             toks = [t for t in tokens(item["text"]) if 1 <= df.get(t.lower(), 0) <= 20]
@@ -120,7 +126,10 @@ def main():
                                            / max(1, sum(1 for r in results if r["cls"] == cls)), 1)}
                        for cls in ("derived", "synthesized")},
            "results": results,
-           "note": "查得到 = 该节点对自身关键词可检索；查不到 = 它在向量/关键词索引里基本不可达"}
+           "ids": {cls: [r["id"] for r in results if r["cls"] == cls]
+                   for cls in ("derived", "synthesized")},
+           "note": "查得到 = 该节点对自身关键词可检索；查不到 = 它在向量/关键词索引里基本不可达。"
+                   "跨轮对比必须传 --ids-file 复用 ids 字段，否则样本会随池顺序变化。"}
     Path(args.out).write_text(json.dumps(out, ensure_ascii=False, indent=1))
     print("  报告:", args.out)
 

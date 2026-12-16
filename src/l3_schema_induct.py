@@ -43,7 +43,7 @@ except ImportError:  # 允许从别处运行
 MEMORY_DIR = Path(os.environ.get("MEM_DAILY_NOTES_DIR", Path.home() / ".coremem/memory"))
 L3 = Path(os.environ.get("MEM_MEMORY_MD", Path.home() / ".coremem/MEMORY.md"))
 LLM_BASE = os.environ.get("MEM_LLM_BASE_URL", "http://127.0.0.1:9999/v1")
-LLM_MODEL = os.environ.get("MEM_LLM_MODEL", "Qwen3.8-Flash-Next-oQ4e-mtp")
+LLM_MODEL = os.environ.get("MEM_LLM_MODEL", "Qwen4-35B-A3B-oQ6e-mtp")
 # 2026-11-16：与 capture 同源的问题——Flash 被 oMLX 内存守卫拒（HTTP 400，
 # max_context=131072 → prefill 需 122GB）。本脚本原来单模型硬编码、零兜底，
 # 一个簇撞 400 就整轮抛异常。改为模型级兜底：主力失败自动换小模型。

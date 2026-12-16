@@ -104,7 +104,7 @@ def _warmup(deadline: float, base_url: str, model: str) -> bool:
 def ensure_omlx(timeout: int = 60, base_url: str = None, model: str = None, warm: bool = True) -> bool:
     """Return True when the local endpoint is usable; never raise to the caller."""
     base_url = base_url or os.environ.get("MEM_OMLX_BASE_URL") or "http://127.0.0.1:9999/v1"
-    model = model or "Qwen3.8-Flash-Next-oQ4e-mtp"
+    model = model or "Qwen4-35B-A3B-oQ6e-mtp"
     started = time.time()
     try:
         touch_last_call()

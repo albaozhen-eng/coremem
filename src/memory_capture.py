@@ -236,6 +236,7 @@ def gate_log(conversation: str, reason: str, session_stem: str = ""):
 def load_state() -> dict:
     """加载已处理 session 的状态（v1.2：兼容旧 state 无 gate_stats 键）"""
     defaults = {"processed_sessions": {}, "session_offsets": {}, "last_run": None,
+                "capture_last": {},
                 "gate_stats": {"total": 0, "gated": 0, "passed": 0}}
     if STATE_FILE.exists():
         try:
@@ -877,6 +878,8 @@ def capture(hours: float = 1, dry_run: bool = False, force: bool = False, max_se
     if sources not in VALID_SOURCES:
         raise ValueError(f"未知数据源 {sources!r}，可选 {VALID_SOURCES}")
     state = load_state()
+    _attempt_at = now().isoformat()
+    _prev_last = state.get("capture_last") or {}
     window_mode = since is not None or until is not None
     if window_mode:
         print(f"[memory_capture] 定点回溯模式：按消息时间戳筛选 "
@@ -890,12 +893,21 @@ def capture(hours: float = 1, dry_run: bool = False, force: bool = False, max_se
             print("[memory_capture] 时间窗内无活跃 session")
         else:
             print(f"[memory_capture] 最近 {hours}h 无活跃 session")
+        if not dry_run:
+            state["capture_last"] = {
+                "attempt_at": _attempt_at,
+                "success_at": now().isoformat(),
+                "processed": 0, "facts": 0, "gated": 0,
+                "failure_streak": 0, "stopped_on_failure": False,
+            }
+            save_state(state)
         return
     
     total_facts = 0
     processed = 0
     gated = 0
     consec_fail = 0   # 2026-09-11 总复核：连续提取失败计数（补跑续跑判定真断供用）
+    _stopped_on_failure = False
     
     for f in sessions:
         if processed >= max_sessions:
@@ -963,6 +975,7 @@ def capture(hours: float = 1, dry_run: bool = False, force: bool = False, max_se
                 continue
             print(f"  ⏭️ 提取失败，跳过标记，本轮停止"
                   f"（连续 {consec_fail} 次失败 ≥{_limit}，判定真断供）")
+            _stopped_on_failure = True
             break
         
         for fact in facts:
@@ -1001,6 +1014,14 @@ def capture(hours: float = 1, dry_run: bool = False, force: bool = False, max_se
     
     # dry-run 只预览，不落 processed/gate 状态；否则正式回填会误跳过已预览会话。
     if not dry_run:
+        state["capture_last"] = {
+            "attempt_at": _attempt_at,
+            "success_at": (now().isoformat() if not _stopped_on_failure
+                           else _prev_last.get("success_at")),
+            "processed": processed, "facts": total_facts, "gated": gated,
+            "failure_streak": consec_fail if _stopped_on_failure else 0,
+            "stopped_on_failure": _stopped_on_failure,
+        }
         save_state(state)
     print(f"\n[memory_capture] 完成: {processed} 个 session, {total_facts} 条事实, {gated} 个被 gate")
 
