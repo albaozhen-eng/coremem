@@ -46,6 +46,26 @@ check("含 MEMORY.md", "memory_md" in names)
 check("含账本 data", "data" in names)
 check("默认不传可重建的 L2", "plugmem" not in names)
 
+print("=== bsdtar AppleDouble 防护（2026-12-23）===")
+# 2026-12-23 实证：--no-xattrs 并不能抑制 com.apple.provenance 导致的
+# AppleDouble `._*` 成员（2 文件→4 成员），必须同时传 --no-mac-metadata。
+check("源码同时传 --no-xattrs 与 --no-mac-metadata",
+      "--no-xattrs" in text and "--no-mac-metadata" in text)
+if sys.platform == "darwin":
+    import subprocess
+    import tarfile
+    xd = TMP / "xattr-src"
+    xd.mkdir()
+    for _n in ("a.md", "b.md"):
+        (xd / _n).write_text("- 事实\n", encoding="utf-8")
+    arc = TMP / "x.tgz"
+    subprocess.run(["tar", "--no-xattrs", "--no-mac-metadata", "-czf", str(arc),
+                    "-C", str(xd), "a.md", "b.md"], check=True)
+    with tarfile.open(arc) as _t:
+        _members = _t.getnames()
+    check("归档无 AppleDouble（._*）成员",
+          not any(m.startswith("._") for m in _members), f"{_members}")
+
 # 造一个最小源，让打包/解包真实发生（不假掉本地 tar）
 fake = TMP / "memory"
 fake.mkdir(parents=True, exist_ok=True)
