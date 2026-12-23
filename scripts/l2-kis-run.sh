@@ -1,6 +1,7 @@
 #!/bin/bash
 # 每月跑一次 L2 已知项评测，产出 golden/reports/l2kis-<ts>.json。
-# 为什么需要：memory_health 的 l2_recall 探针 >8 天无新报告即判黄。
+# 为什么需要：memory_health 的 l2_recall 探针 >35 天无新报告即判黄（>62 天红）。
+# 本 job 是每月 1 日 05:00（Day=1）；阈值与月历对齐（2026-12-23 前是 8 天→常假黄）。
 # 2026-11-11 之前没有任何调度器生产它，于是探针盯着一份 16 天前的文件永远黄。
 # 2026-11-11 审计 P2：路径参数化（默认 ~/.coremem 布局，plugmem 机器用环境变量覆盖），
 #   python 优先 homebrew（/usr/bin/python3 是 3.9，跑不了新语法）；收编进 scheduler.py 月更。

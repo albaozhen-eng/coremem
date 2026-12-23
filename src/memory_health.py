@@ -1176,7 +1176,10 @@ def probe_l2_recall():
     l2_kis.py 直接拿 L2 节点出题，才测得到这一层。
 
     判级：与上一份比，derived 召回掉 ≥5 点 → 红；掉 2~5 点 → 黄；
-    超过 8 天没跑 → 黄。
+    超过 max_age_warn（默认 35 天）没跑 → 黄；超过 max_age_red（默认 62 天）→ 红。
+
+    2026-12-23：原阈值写死 8 天，而 l2-kis launchd 是**每月 1 日 05:00**
+    （Day=1）→ 每月 23 天都假黄。按调度周期对齐成 35/62 天。
     """
     rep = GOLDEN_DIR / "reports"
     files = sorted(rep.glob("l2kis-*.json")) if rep.exists() else []
@@ -1222,7 +1225,11 @@ def probe_l2_recall():
     detail += f"｜绝对值 warn={abs_warn:g}% red={abs_red:g}%"
     if cfg_diff:
         detail += f"｜配置变化({','.join(cfg_diff)})，不做趋势判定"
-    if age > 8:
+    max_age_warn = float(os.environ.get("MEM_L2_REPORT_WARN_DAYS", "35"))
+    max_age_red = float(os.environ.get("MEM_L2_REPORT_RED_DAYS", "62"))
+    if age > max_age_red:
+        detail += f"｜{age:.0f} 天未更新（>阈值 {max_age_red:g} 天）"
+    elif age > max_age_warn:
         detail += f"｜{age:.0f} 天未更新"
     level = "green"
     if cd < abs_red:
@@ -1234,7 +1241,9 @@ def probe_l2_recall():
             level = "red"
         elif cd - pd_ <= -2 and level == "green":
             level = "yellow"
-    if age > 8 and level == "green":
+    if age > max_age_red:
+        level = "red"
+    elif age > max_age_warn and level == "green":
         level = "yellow"
     if cfg_diff and level == "green":
         level = "yellow"

@@ -8,6 +8,7 @@ src/memory_insight_scan.py
 src/morning_briefing.py
 src/vault_export.py
 src/golden_eval.py
+src/eval_config.py
 src/kis_eval.py
 src/memory_index.py
 src/plugmem_backup.py

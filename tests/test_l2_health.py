@@ -36,4 +36,13 @@ with tempfile.TemporaryDirectory(prefix='coremem-l2-health-') as d:
     put('l2kis-20260105.json', 90.0, {**cfg, 'reranker': 'other'})
     c = mh.probe_l2_recall()
     assert c['level'] == 'yellow' and '配置变化' in c['detail'], c
+    # 月度调度（每月 1 日 05:00）→ 新鲜度阈值按 35/62 天，而非旧的 8 天
+    import time as _t
+    put('l2kis-20260107.json', 90.0, cfg)
+    _p = reports / 'l2kis-20260107.json'
+    for _days, _want in ((40, 'yellow'), (70, 'red')):
+        _ts = _t.time() - _days * 86400
+        os.utime(_p, (_ts, _ts))
+        c = mh.probe_l2_recall()
+        assert c['level'] == _want, (_days, c)
 print('PASS: L2 absolute threshold and config drift')
