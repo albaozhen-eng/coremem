@@ -107,7 +107,10 @@ def main() -> int:
     # MEMORY.md 文件），恢复时按真实名定位，不做易错的名称映射。
     # --no-xattrs：macOS bsdtar 默认写 LIBARCHIVE.xattr.* 扩展头，
     # 远端 GNU tar 会刷 "Ignoring unknown extended header keyword" 噪声。
-    cmd = ["tar", "--no-xattrs", "-czf", str(archive)]
+    # --no-mac-metadata：否则 com.apple.provenance 等 xattr 会被打包成
+    # AppleDouble（._*）真实成员，解包计数虚高（实测 2 个文件数出 5 个），
+    # 与远端 GNU tar 解包口径对不上，误报「成员数不一致」。
+    cmd = ["tar", "--no-xattrs", "--no-mac-metadata", "-czf", str(archive)]
     for name, src in names:
         cmd += ["-C", str(src.parent), src.name]
     rc, out, err = sh(cmd)
