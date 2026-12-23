@@ -20,19 +20,20 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mo_common  # noqa: E402  （P0 新增）
+import paths as _paths  # noqa: E402  （单一权威路径解析器）
 
 HOME = Path.home()
-SCRIPTS_DIR = HOME / ".coremem" / "scripts"
+SCRIPTS_DIR = _paths.get("scripts")
 GOLDEN_DIR = mo_common.GOLDEN_DIR  # 与 mo_common 共用路径（支持环境变量覆盖，便于测试）
-OUT_DIR = Path(os.environ.get("MEM_CHECKUP_HEALTH_DIR", HOME / ".coremem" / "health"))
+OUT_DIR = Path(os.environ.get("MEM_CHECKUP_HEALTH_DIR", str(_paths.get("health"))))
 OUT = OUT_DIR / "memory-health.json"
 
-CAPTURE_LOG = HOME / ".coremem/logs/memory_capture_30m.log"
-WD_STATE = HOME / ".coremem/logs/plugmem-watchdog.json"
-MEMORY_MD = HOME / ".coremem/MEMORY.md"
-BUFFER = HOME / ".coremem/data/memory_buffer.jsonl"
-PLUGMEM_ERR = HOME / ".plugmem/logs/service.err.log"
-PLUGMEM_DATA = HOME / ".coremem/plugmem"
+CAPTURE_LOG = _paths.get("logs") / "memory_capture_30m.log"
+WD_STATE = _paths.get("logs") / "plugmem-watchdog.json"
+MEMORY_MD = _paths.get("memory_md")
+BUFFER = _paths.get("data") / "memory_buffer.jsonl"
+PLUGMEM_ERR = _paths.get("logs") / "service.err.log"
+PLUGMEM_DATA = _paths.get("plugmem_data")
 MEMORY_DIR = mo_common.MEMORY_DIR  # 统一路径源
 EVAL_DIR = MEMORY_DIR
 

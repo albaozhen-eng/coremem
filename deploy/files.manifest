@@ -4,6 +4,7 @@ src/remember.py
 src/memory_recall.py
 src/memory_write_buffer.py
 src/mo_common.py
+src/paths.py
 src/memory_insight_scan.py
 src/morning_briefing.py
 src/vault_export.py

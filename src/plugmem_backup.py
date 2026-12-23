@@ -22,8 +22,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-SRC = Path(os.environ.get("MEM_PLUGMEM_DATA") or (Path.home() / ".coremem/plugmem"))
-DEST = Path.home() / ".coremem/backups/plugmem"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import paths as _paths  # noqa: E402  （单一权威路径解析器，见 paths.py）
+
+SRC = Path(os.environ.get("MEM_PLUGMEM_DATA") or _paths.get("plugmem_data"))
+DEST = _paths.get("backups") / "plugmem"
 # 2026-11-19：Brian 定「暂定只留一份」。原为 7。
 # 可用 MEM_SNAPSHOT_KEEP 随时调回（例如 =7 恢复一周滚动）。
 KEEP = max(1, int(os.environ.get("MEM_SNAPSHOT_KEEP", "1")))
@@ -33,12 +36,12 @@ STAMP = datetime.now().strftime("%Y-%m-%d")
 # 规范路径用 .coremem 形式书写，由部署 profile 改写（plugmem-suite-cli → .plugmem）。
 # 不存在的源自动跳过；可用 MEM_BACKUP_EXTRA="name:path,name:path" 追加。
 EXTRA_SOURCES = [
-    ("workspace", Path(os.environ.get("MEM_BACKUP_WORKSPACE") or Path.home() / ".coremem" / "memory")),
-    ("config", Path(os.environ.get("MEM_BACKUP_CONFIG") or Path.home() / ".coremem/config")),
+    ("workspace", Path(os.environ.get("MEM_BACKUP_WORKSPACE") or _paths.get("memory"))),
+    ("config", Path(os.environ.get("MEM_BACKUP_CONFIG") or _paths.get("config"))),
     # 2026-11-11 审计补：MEMORY.md 在 ~/.coremem/ 根目录，**不在 memory/ 里**，
     # 所以「备份扩容 workspace」那次仍漏了它（注释写着含 MEMORY.md，实际不含）。
     # 它含人工确认的 DERIVED 规则，丢了要重新评审。跟着 MEM_MEMORY_MD 配置走。
-    ("memory_md", Path(os.environ.get("MEM_MEMORY_MD") or Path.home() / ".coremem" / "MEMORY.md")),
+    ("memory_md", Path(os.environ.get("MEM_MEMORY_MD") or _paths.get("memory_md"))),
 ]
 for _spec in os.environ.get("MEM_BACKUP_EXTRA", "").split(","):
     if ":" in _spec:

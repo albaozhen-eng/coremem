@@ -5,6 +5,7 @@
     "run-plugmem-suite.sh"
   ],
   "replacements": {
+    "DEFAULT_LAYOUT = \"coremem\"": "DEFAULT_LAYOUT = \"plugmem\"",
     "(Path.home() / \".coremem/plugmem\")": "(Path.home() / \".plugmem/data\")",
     "Path.home() / \".coremem\" / \"plugmem\" / \"config.json\"": "Path.home() / \".plugmem\" / \"config\" / \"plugmem.json\"",
     "Path.home() / \".coremem\" / \"vault\" / \"Memory\"": "Path.home() / \"memory-vault\"",
@@ -15,7 +16,7 @@
     "\".coremem\" / \"data\"": "\".plugmem\" / \"data\"",
     "\".coremem\" / \"logs\"": "\".plugmem\" / \"logs\"",
     "\".coremem\" / \"memory\"": "\".plugmem\" / \"workspace\"",
-    "\".coremem\" / \"plugmem\"": "\".plugmem\" / \"config\"",
+    "\".coremem\" / \"plugmem\"": "\".plugmem\" / \"data\"",
     "\".coremem/config/providers.json\"": "\".plugmem/config/providers.json\"",
     ".coremem/scripts": ".plugmem/cli",
     ".coremem/memory": ".plugmem/workspace/memory",
@@ -25,8 +26,9 @@
     ".coremem/config": ".plugmem/config",
     ".coremem/health": ".plugmem/logs/health",
     ".coremem/backups": ".plugmem/backups",
-    ".coremem/plugmem": ".plugmem/config",
+    ".coremem/plugmem": ".plugmem/data",
     "\".openclaw\" / \"workspace-main\"": "\".plugmem\" / \"workspace\"",
-    "os.environ.get(\"MEM_DATA_DIR\", MEMORY_HOME / \"data\")": "os.environ.get(\"MEM_DATA_DIR\", Path.home() / \".plugmem\" / \"data\")"
+    "os.environ.get(\"MEM_DATA_DIR\", MEMORY_HOME / \"data\")": "os.environ.get(\"MEM_DATA_DIR\", Path.home() / \".plugmem\" / \"data\")",
+    "\".coremem\" / \"MEMORY.md\"": "\".plugmem\" / \"workspace\" / \"MEMORY.md\""
   }
 }

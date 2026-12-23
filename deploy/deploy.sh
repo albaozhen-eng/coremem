@@ -19,6 +19,12 @@ PROFILE="${ARGS[2]:-coremem-local}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 BAK="$DEST/.backup/coremem_predeploy_$STAMP"
 
+# 路径根体检（pre）：避免 ~/.coremem 与 ~/.plugmem 两套根同时活跃（2026-12-23）
+if [ -f "$REPO/deploy/preflight-roots.py" ]; then
+  python3 "$REPO/deploy/preflight-roots.py" --repo "$REPO" --profile "$PROFILE" --phase pre \
+    || { echo "✗ 路径根体检未通过，已中止部署" >&2; exit 4; }
+fi
+
 mkdir -p "$BAK"
 # 清单单一真源：deploy/files.manifest（patch_deploy.py 也读取同一文件）
 DEPLOY_FILES="$(sed -n -E 's#^(src|scripts)/([^#[:space:]]+).*$#\2#p' "$REPO/deploy/files.manifest")"
@@ -43,6 +49,12 @@ elif [ "$FORCE" != "1" ]; then
 fi
 
 python3 "$REPO/deploy/patch_deploy.py" "$REPO" "$DEST" --profile "$PROFILE" $PATCH_FLAG
+
+# 路径体检（post）：profile 替换漏改 / 缺文件 / 默认布局错 立即报错（2026-12-23）
+if [ -f "$REPO/deploy/preflight-roots.py" ]; then
+  python3 "$REPO/deploy/preflight-roots.py" --repo "$REPO" --dest "$DEST" --profile "$PROFILE" --phase post \
+    || { echo "✗ 部署后路径体检未通过（检查 profile 替换/配置）" >&2; exit 5; }
+fi
 
 # 检索别名表：只在缺失时安装，绝不覆盖操作者维护过的版本。
 SEED="$REPO/deploy/seeds/search_aliases.json"
