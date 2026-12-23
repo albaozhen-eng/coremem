@@ -1116,18 +1116,39 @@ def probe_l2_recall():
     age = (datetime.now().timestamp() - files[-1].stat().st_mtime) / 86400
     prev = load(files[-2]) if len(files) >= 2 else None
     pd_ = recall(prev, "derived") if prev else None
+    cfg_cur = cur.get("config") if isinstance(cur.get("config"), dict) else None
+    cfg_prev = prev.get("config") if prev and isinstance(prev.get("config"), dict) else None
+    cfg_diff = []
+    if cfg_cur and cfg_prev:
+        cfg_diff = sorted(k for k in set(cfg_cur) | set(cfg_prev)
+                          if cfg_cur.get(k) != cfg_prev.get(k))
+    abs_warn = float(os.environ.get("MEM_L2_ABS_WARN", "85"))
+    abs_red = float(os.environ.get("MEM_L2_ABS_RED", "75"))
     detail = f"derived {cd:.1f}%"
-    if pd_ is not None:
+    if pd_ is not None and not cfg_diff:
         detail += f"（上次 {pd_:.1f}%，Δ{cd - pd_:+.1f}）"
+    detail += f"｜绝对值 warn={abs_warn:g}% red={abs_red:g}%"
+    if cfg_diff:
+        detail += f"｜配置变化({','.join(cfg_diff)})，不做趋势判定"
     if age > 8:
         detail += f"｜{age:.0f} 天未更新"
-    if pd_ is not None and cd - pd_ <= -5:
-        return mo_common.check("l2_recall", "语义层召回（L2 已知项）", "red", round(cd, 1), "%",
-                               detail, warn_at=pd_ - 2, red_at=pd_ - 5)
-    if (pd_ is not None and cd - pd_ <= -2) or age > 8:
-        return mo_common.check("l2_recall", "语义层召回（L2 已知项）", "yellow", round(cd, 1), "%",
-                               detail, warn_at=pd_ - 2 if pd_ else None, red_at=pd_ - 5 if pd_ else None)
-    return mo_common.check("l2_recall", "语义层召回（L2 已知项）", "green", round(cd, 1), "%", detail)
+    level = "green"
+    if cd < abs_red:
+        level = "red"
+    elif cd < abs_warn:
+        level = "yellow"
+    if pd_ is not None and not cfg_diff:
+        if cd - pd_ <= -5:
+            level = "red"
+        elif cd - pd_ <= -2 and level == "green":
+            level = "yellow"
+    if age > 8 and level == "green":
+        level = "yellow"
+    if cfg_diff and level == "green":
+        level = "yellow"
+    return mo_common.check("l2_recall", "语义层召回（L2 已知项）", level, round(cd, 1), "%",
+                           detail, warn_at=(pd_ - 2 if pd_ is not None and not cfg_diff else abs_warn),
+                           red_at=(pd_ - 5 if pd_ is not None and not cfg_diff else abs_red))
 
 
 def probe_throughput():

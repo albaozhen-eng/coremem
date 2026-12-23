@@ -25,6 +25,7 @@ if str(_p) not in sys.path:
     sys.path.insert(0, str(_p))
 from plugmem_config import plugmem_cfg
 import mo_common, l1_prov_index as li
+import eval_config
 
 LATIN = re.compile(r"[A-Za-z][A-Za-z0-9_.\-]{4,}")
 CJK = re.compile(r"[\u4e00-\u9fff]{3,}")
@@ -120,6 +121,7 @@ def main():
 
     out = {"generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
            "graph": G, "n_per_class": args.n,
+           "config": eval_config.snapshot(top_k=20, reranker="none", graph_id=G),
            "summary": {cls: {"n": sum(1 for r in results if r["cls"] == cls),
                              "hit": sum(1 for r in results if r["cls"] == cls and r["hit"]),
                              "rate": round(100*sum(1 for r in results if r["cls"] == cls and r["hit"])

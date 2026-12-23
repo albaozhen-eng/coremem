@@ -57,6 +57,7 @@ BEGIN = "<!-- DERIVED:BEGIN 自动生成，勿手改 -->"
 END = "<!-- DERIVED:END -->"
 
 LINE_PREFIX = re.compile(r"^-\s*\d{4}-\d{2}-\d{2}T[^\s]*\s*(\[[^\]]*\])?\s*")
+_RETIRED_MARK = re.compile(r"\[已撤销\](?:\s|$)")
 
 
 # ---------------- 数据 ----------------
@@ -67,6 +68,7 @@ class Fact:
     sha: str
     text: str
     day: str          # 2026-10-24
+    retired: bool = False
 
 
 def line_sha(line: str) -> str:
@@ -93,7 +95,8 @@ def load_facts(days: int) -> list[Fact]:
             body = LINE_PREFIX.sub("", line).strip()
             if len(body) < 12:
                 continue
-            out.append(Fact(f"{p.name}:{i}", line_sha(line), body, m.group(1)))
+            out.append(Fact(f"{p.name}:{i}", line_sha(line), body, m.group(1),
+                            retired=bool(_RETIRED_MARK.search(line))))
     return out
 
 
@@ -307,8 +310,12 @@ def gate(kind: str | None, rule: str, subject: str, evidence: list[str],
         ref, _, sha = raw.partition("#")
         if ref not in facts_by_ref:
             return False, f"G2_unknown_evidence:{ref}"
-        if sha and sha != facts_by_ref[ref].sha:
+        if not sha:
+            return False, f"G2_missing_sha:{ref}"
+        if sha != facts_by_ref[ref].sha:
             return False, f"G2_sha_mismatch:{ref}"
+        if getattr(facts_by_ref[ref], "retired", False):
+            return False, f"G2_retired_evidence:{ref}"
 
     # G3：**接地性** —— 规则的主体必须在证据里真实出现过。
     #
@@ -486,8 +493,12 @@ def revalidate() -> int:
             f = facts.get(ref)
             if f is None:
                 bad.append(ref + "(行不存在)")
-            elif sha and sha != f.sha:
+            elif not sha:
+                bad.append(ref + "(缺 sha)")
+            elif sha != f.sha:
                 bad.append(ref + "(sha 变了)")
+            elif getattr(f, "retired", False):
+                bad.append(ref + "(已撤销)")
         if bad:
             stale.append((b["rule"], bad))
     if stale:

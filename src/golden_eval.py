@@ -21,6 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import mo_common  # noqa: E402  （P0 新增公共工具）
+import eval_config  # noqa: E402
 
 HOME = Path.home()
 SCRIPTS = Path(os.environ.get("MEMCHECK_SCRIPTS", HOME / ".coremem/scripts"))
@@ -237,10 +238,22 @@ def main():
                                         "right_file_wrong_line", "out_of_topk")},
         }
 
+    unanswerable = {}
+    for v in variants:
+        rs = [r for r in results if r["variant"] == v and r["type"] == "R"]
+        if rs:
+            unanswerable[v] = {
+                "n": len(rs),
+                "top1_has_result": sum(1 for r in rs if r.get("top_sample")),
+                "top1_empty": sum(1 for r in rs if not r.get("top_sample")),
+            }
+
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     REPORT_DIR.mkdir(parents=True, exist_ok=True)
+    cfg = eval_config.snapshot(top_k=TOP_PER_LAYER * len(LAYER_ORDER), reranker="none")
     out = {"generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
-           "top_per_layer": TOP_PER_LAYER, "summary": summary, "results": results}
+           "top_per_layer": TOP_PER_LAYER, "config": cfg,
+           "summary": summary, "unanswerable": unanswerable, "results": results}
     (REPORT_DIR / f"baseline-{stamp}.json").write_text(json.dumps(out, ensure_ascii=False, indent=1))
 
     print("\n=== 汇总（不含 4 道拒答题）===")
@@ -281,6 +294,7 @@ def main():
             "miss_taxonomy": summary.get("question", {}).get("miss_taxonomy"),
             "p50_ms": summary.get("question", {}).get("p50_ms"),
             "question_set_sha256": hashlib.sha256(GOLDEN.read_bytes()).hexdigest(),
+            "config": cfg,
             "locked": prev.get("locked", []),
             "per_question": per_q}, ensure_ascii=False, indent=1))
         print("已登记新基线：recall@top3={}%  可答题 n={}  逐题基线 {} 条".format(
@@ -313,11 +327,13 @@ def main():
         # 题集规模是否一致、以及基线多久没复核。
         accepted_report_exists = bool(base.get("report")
                                       and (REPORT_DIR / base["report"]).exists())
+        config_mismatch = eval_config.diff(base.get("config"), cfg)
         staleness = {"accepted_report": base.get("report"),
                      "accepted_report_exists": accepted_report_exists,
                      "n_baseline": base_n, "n_current": cur_n,
                      "question_set_mismatch": set_mismatch,
                      "sha_mismatch": sha_mismatch,
+                     "config_mismatch": config_mismatch,
                      "baseline_age_days": age_days}
 
         # 口径迁移：新键优先，旧基线（只有 recall_top3）按 layer3 读
@@ -360,7 +376,10 @@ def main():
                 delta = round(cur - base["recall_top3"], 1)
                 locked_broken = [k for k in (base.get("locked") or [])
                                  if base_pq.get(k) and not cur_pq.get(k, False)]
-                if set_mismatch:
+                if config_mismatch:
+                    R = G = None
+                    level, verdict = "yellow", "评测配置变化（{}），不做退步判定".format(",".join(config_mismatch))
+                elif set_mismatch:
                     level, verdict = "red", "题集版本不一致（基线 n={} / 当前 n={}），差值无意义".format(base_n, cur_n)
                 elif locked_broken:
                     level, verdict = "red", "锁定题退步 {} 道：{}".format(len(locked_broken), ",".join(locked_broken))
@@ -381,6 +400,10 @@ def main():
                 level, verdict = "yellow", "退步 {:+.1f} 点".format(delta)
             else:
                 level, verdict = "red", "退步 {:+.1f} 点".format(delta)
+            if config_mismatch:
+                R = G = None
+                level = "yellow"
+                verdict += "；评测配置变化（{}），不做退步判定".format(",".join(config_mismatch))
             if set_mismatch:
                 level = "yellow"
                 verdict += "；题集版本不一致（n={} vs {}），差值无意义".format(base_n, cur_n)
@@ -400,6 +423,7 @@ def main():
             "other_layers_gain": summary.get("question", {}).get("other_layers_gain"),
             "miss_taxonomy": summary.get("question", {}).get("miss_taxonomy"),
             "p95_ms": summary.get("question", {}).get("p95_ms"),
+            "config": cfg, "unanswerable": unanswerable,
             "report": report_path.name,
         }
         (HEALTH / "golden.json").write_text(json.dumps(payload, ensure_ascii=False, indent=1))
