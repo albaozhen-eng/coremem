@@ -53,7 +53,11 @@ DEFAULT_HOURS = 48
 ESCALATE_HOURS = 720
 PER_FILE_CAP = 3
 MAX_RESULTS_DEFAULT = 15
-MAX_TOKENS = 12  # W3-5c：3 会把多词查询的 bigram 全截掉（#140 按此截断）
+# W3-5c：3 会把多词查询的 bigram 全截掉（#140 按此截断）。
+# 2026-12-23：12 → 24。中文长 query 的 bigram 会挤出关键内容词，
+# 如「用户对删除 OpenClaw 占用磁盘的决定是什么」13 个 token 在 12 处截断丢掉了「决定」，
+# g07 因此掉出 top3。24 留出余量（实测 golden 10/10、hard-v2 无退步）。
+MAX_TOKENS = 24
 TZ = timezone(timedelta(hours=8))
 
 # RRF 参数
@@ -370,13 +374,19 @@ def search_daily_logs(keyword: str, max_results: int = 10, include_retired: bool
                 continue   # 2026-12-08：已撤销行默认不回进 agent 上下文
             score = sum(weights[t] for t in present) + 0.3 * (len(present) - 1)
             hits.append((score, f.name, i, line, retired))   # P1：存带扩展名的文件名，供 file 字段与回指使用
-    hits.sort(key=lambda x: -x[0])
+    # 2026-12-23：同分时按行长度升序（短行=信息密度高），否则稳定排序会按
+    # 「最新文件优先」断平，把简洁的答案行压到长行/无关行之后（g03/g07 的成因之一）。
+    # 实测 frozen hard-v2：126 → 135/146；golden 不降。
+    hits.sort(key=lambda x: (-x[0], len(x[3])))
 
     out = []
     for score, fname, lineno, line, retired in hits[:max_results]:
         text = line.strip()
         if len(text) > 600:
-            text = text[:600] + "…"
+            # 2026-12-23：截断改为以命中词最密处为中心（原来只留行首，
+            # 长行把答案挤到 600 字之后 → g03 的 :8089 在第 806 字被切掉）。
+            _snip, _pos = snippet_and_pos(text, present, window=300)
+            text = (_snip[:600] + "…") if _pos >= 0 else (text[:600] + "…")
         row = {
             "file": f"{fname}:{lineno}",   # P1：带 .md 扩展名，与 golden 锚点格式一致
             "role": "log",
