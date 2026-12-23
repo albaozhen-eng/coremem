@@ -530,23 +530,28 @@ def probe_dup_guard():
     except (OSError, ValueError):
         unacked = {}
     def _ret(r):
-        return any(m in (r.get("note") or "") for m in ("removed", "retired"))
+        return r.get("l2_status") == "ack" or any(m in (r.get("note") or "") for m in ("removed", "retired"))
 
-    # 每个 ref 最近一次确认/退役的时间（--ack-missing 追加的行也带 retired）
+    # 每个 (ref, sha) 最近一次确认/退役的时间。2026-12-23：必须按 sha 精确定位
+    # 到那一条缺失事件 —— 只按 ref 会误豁免同一行号后来变了的内容（sha 变了）。
     ack_ts = {}
     for r in rows:
-        if r.get("ref") and _ret(r) and r.get("ts", "") > ack_ts.get(r["ref"], ""):
-            ack_ts[r["ref"]] = r.get("ts", "")
+        if r.get("ref") and _ret(r):
+            _k = (r["ref"], r.get("sha") or "")
+            if r.get("ts", "") > ack_ts.get(_k, ""):
+                ack_ts[_k] = r.get("ts", "")
     for r in rows:
         if r.get("l2_status") in ("missing",) and r.get("ref") and not _ret(r):
             # seen 取该 ref **最近一次**缺失的时间，确认必须晚于它才算数
             prev = unacked.get(r["ref"])
             if prev is None or r.get("ts", "") > prev.get("seen", ""):
                 unacked[r["ref"]] = {"sha": r.get("sha"), "seen": r.get("ts", "")}
-    # 已被维护流程标为退役的条目移出未确认集合 —— 只认**晚于**该次缺失的确认，
-    # 否则同一 ref 以后再次缺失会被旧的确认行静默掉（复核第五轮指出）
+    # 已被维护流程标为退役的条目移出未确认集合 —— 只认**晚于**该次缺失、且
+    # sha 相同的确认；否则同一 ref 以后再次缺失 / 内容被改（sha 变）会被旧的确认行静默掉。
     for r in rows:
-        if r.get("ref") in unacked and _ret(r) and r.get("ts", "") >= unacked[r["ref"]].get("seen", ""):
+        _u = unacked.get(r.get("ref"))
+        if _u and _ret(r) and r.get("ts", "") >= _u.get("seen", "") \
+                and (r.get("sha") or "") == (_u.get("sha") or ""):
             unacked.pop(r["ref"], None)
     # Latest verified state wins: a later ok proves the write landed, so an earlier
     # missing entry must not remain a permanent red alert. A newer missing still wins.
@@ -591,6 +596,8 @@ def probe_dup_guard():
     for r in sample:
         _ref = r.get("ref")
         _cur = latest.get(_ref, (None, None))[1] if _ref else None
+        # 账本 ok = 写入时已用 /sessions/<sid> 验证过 count>=1（482c34e 起），故可信任；
+        # 这条跳过仅用于「同 ref 后面还有一条更新的 ok」→ 旧 missing 不再告警。
         if (_cur and _cur.get("l2_status") == "ok"
                 and str(_cur.get("ts") or "") >= str(r.get("ts") or "")):
             ok += 1
@@ -602,8 +609,8 @@ def probe_dup_guard():
         # 曾经把这里按 l2_status == dedup_skipped 豁免（当作"预期去重"）。复核指出：
         # 客户端拿不出相似度证据，那个标签会把真实静默丢失一并掩盖。
         # 现在一律按「缺失」计并告警；如果账本带了 dup_candidates 线索，附在详情里供人判断。
-        if cnt == 0 and r.get("ts", "") <= ack_ts.get(r.get("ref"), ""):
-            ok += 1; continue   # 已确认（--ack-missing），不再重新加回累积集合
+        if cnt == 0 and r.get("ts", "") <= ack_ts.get((r.get("ref"), r.get("sha") or ""), ""):
+            ok += 1; continue   # 已确认（--ack-missing）：按 (ref, sha) + 时间范围豁免
         if cnt == 0:
             lost += 1
             # 复核指出（第三轮）：原先只把账本里 l2_status=="missing" 的行收进累积集合，
@@ -723,11 +730,22 @@ def probe_unresolved():
                 latest[ref] = r
     retired = {r.get("ref") for r in rows
                if "retired" in (r.get("note") or "") or "removed" in (r.get("note") or "")}
-    acked = {r.get("ref") for r in rows if r.get("l2_status") == "ack"}
+    # 2026-12-23：ack 只按 (ref, sha) 豁免，且只对确认时刻之前的缺失生效。
+    # 原实现按 ref 永久豁免 —— 同 ref 之后的新缺失会被旧确认静默掩盖（又一种「告警自己消失」）。
+    ack_ts = {}
+    for r in rows:
+        if r.get("l2_status") == "ack":
+            _k = (r.get("ref"), r.get("sha") or "")
+            ack_ts[_k] = max(ack_ts.get(_k, ""), r.get("ts") or "")
+
+    def _ack_covers(r):
+        if r.get("l2_status") == "ack":
+            return True
+        return ack_ts.get((r.get("ref"), r.get("sha") or ""), "") >= (r.get("ts") or "")
 
     data_loss, index_pending = [], []
     for ref, r in latest.items():
-        if ref in retired or ref in acked:
+        if ref in retired or _ack_covers(r):
             continue
         st = r.get("l2_status")
         if st == "ok":
@@ -738,7 +756,7 @@ def probe_unresolved():
         if not verified:
             # 连事实源都核验不了 → 真问题（dup_l1_skipped 查不到也归这里）
             data_loss.append(ref)
-        elif st != "dup_l1_skipped":
+        elif st not in ("dup_l1_skipped", "dup_serverside"):
             # L1 安全但 L2 没落地 → 索引待补，与数据丢失分开计
             index_pending.append(ref)
 
@@ -843,10 +861,21 @@ def probe_write_fidelity():
         elif len(bad) < 3:
             bad.append(ref)
 
-    # ack 行是确认记录而非写入：不进分母；被确认过的 ref 也不再计为未落地
-    acked = {r.get("ref") for r in rows if r.get("l2_status") == "ack"}
+    # ack 行是确认记录而非写入：不进分母；被确认过的 (ref, sha) 也不再计为未落地
+    # 2026-12-23：不再按 ref 永久豁免 —— 同 ref 后来出现的新缺失（ts 晚于确认）仍会进分母告警。
+    _ack_ts = {}
+    for r in rows:
+        if r.get("l2_status") == "ack":
+            _k = (r.get("ref"), r.get("sha") or "")
+            _ack_ts[_k] = max(_ack_ts.get(_k, ""), r.get("ts") or "")
+
+    def _ack_covers(r):
+        if r.get("l2_status") == "ack":
+            return True
+        return _ack_ts.get((r.get("ref"), r.get("sha") or ""), "") >= (r.get("ts") or "")
+
     matured = [r for r in sample if ts_of(r) and (now - ts_of(r)).total_seconds() >= 3600
-               and r.get("l2_status") != "ack" and r.get("ref") not in acked]
+               and not _ack_covers(r)]
     # 2026-11-16：L2 落地率的分母要剔除已撤销/已确认的 ref。
     # L1 回指侧早就按 retired/removed 排除了，L2 侧没排除 → 主动停用的撤销节点
     # 被算成"未落地"，把 100% 拖成 97.9%。实测 26 条未落地全部是已登记 retired，
@@ -854,7 +883,7 @@ def probe_write_fidelity():
     _retired_refs = {r.get("ref") for r in rows
                      if "retired" in (r.get("note") or "") or "removed" in (r.get("note") or "")}
     matured = [r for r in matured
-               if r.get("ref") not in _retired_refs and r.get("ref") not in acked]
+               if r.get("ref") not in _retired_refs]
     # 2026-11-16：按 ref 归约到**最新**一条记录再算落地率。
     # 原实现把每条账本行独立计数：同一 ref 先 failed 后 ok（重试成功/人工更正）时，
     # 旧的 failed 行仍进分母，且更正行因太新进不了 matured（需 ≥1h），
@@ -899,6 +928,17 @@ def probe_write_fidelity():
         st = r.get("l2_status")
         if st == "ok":
             return True
+        if st == "dup_serverside":
+            # 服务端去重：l2_session_id 指向已存在同文节点，按该 sid 回查验证
+            sid = r.get("l2_session_id")
+            if not sid:
+                return False
+            try:
+                from plugmem_config import session_status
+                cnt, _err = session_status(sid)
+                return cnt is not None and cnt >= 1
+            except Exception:  # noqa: BLE001
+                return False
         if st == "dup_l1_skipped":
             ref, sha = r.get("ref"), r.get("sha")
             if not ref:
@@ -997,15 +1037,34 @@ def ack_missing(refs):
     复核指出：此前清除只能靠**手工编辑账本**，而账本是 append-only 的观测产物，
     手工改它本身就不合适 → 结果是红灯一旦出现就永远清不掉，长期会让人麻木。
     这里提供一个可执行、可审计的确认入口（只追加、不修改历史行）。
+
+    2026-12-23：确认必须带上被确认那条的 sha（及 session_id），否则同 ref 后来
+    内容变了（sha 变了）也会被旧确认静默豁免。sha 从账本里该 ref 最近一条
+    待确认缺失记录取。
     """
+    try:
+        rows = mo_common.read_jsonl(mo_common.LEDGER)
+    except Exception:  # noqa: BLE001
+        rows = []
     n = 0
     try:
         with open(mo_common.LEDGER, "a", encoding="utf-8") as f:
             for ref in refs:
+                # 取该 ref 最近一条**非 ack、非退役**的账本行。要包含 ok（账本称 ok
+                # 但运行时回查 count=0 的那类缺失，见 dup_guard runtime 路径），
+                # 否则 sha 取不到 → 确认无法与那条缺失匹配。
+                _cand = [r for r in rows if r.get("ref") == ref
+                         and r.get("l2_status") != "ack"
+                         and not any(m in (r.get("note") or "") for m in ("removed", "retired"))]
+                if _cand:
+                    _last = max(_cand, key=lambda r: r.get("ts") or "")
+                    sha, sid = _last.get("sha") or "", _last.get("l2_session_id") or ""
+                else:
+                    sha, sid = "", ""
                 f.write(json.dumps({
                     "ts": datetime.now().astimezone().isoformat(timespec="seconds"),
-                    "ref": ref, "sha": "", "l2_status": "ack",
-                    "note": "retired: 已人工确认（memory_health --ack-missing）",
+                    "ref": ref, "sha": sha, "l2_session_id": sid, "l2_status": "ack",
+                    "note": "ack: 已人工确认（memory_health --ack-missing）",
                 }, ensure_ascii=False) + "\n")
                 n += 1
     except OSError as e:

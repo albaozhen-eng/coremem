@@ -51,6 +51,7 @@ L2_INLINE_RETRY = 2      # 首写回查为 0 时的内联重试次数（之后�
 L2_INLINE_BACKOFF = 0.5  # 秒，线性递增
 L2_SETTLE_DELAY = 0.4   # 回查为 0 时的二次确认等待（秒），防最终一致性导致重复写
 L2_INLINE_BUDGET = 5.0   # 内联重试总耗时上限（秒），服务端过载时不再加压
+L1_DEDUP_DAYS = int(os.environ.get("MEM_L1_DEDUP_DAYS", "7"))  # L1 查重窗口（天）
 BUFFER_FILE = DATA_DIR / "memory_buffer.jsonl"
 UNIFIED_FACTS_FILE = MEMORY_DIR / "unified-facts.jsonl"
 
@@ -175,33 +176,51 @@ def rule_gate(content: str) -> tuple[str, str, str]:
         return "pass", "", ""      # 闸门异常不阻断写入（宁可重复，不可丢）
 
 
-def find_l1_duplicate(content: str) -> dict | None:
-    """L1 事实级查重：当日 SoT 里是否已有**同内容**条目（忽略时间戳与 tags）。
+def _recent_daily_logs(days: int) -> list[Path]:
+    """最近 N 天内（按文件名日期）的 daily log，新的在前。"""
+    if not MEMORY_DIR.exists():
+        return []
+    cutoff = (datetime.now() - timedelta(days=max(0, days - 1))).date()
+    out = []
+    for p in sorted(MEMORY_DIR.glob("????-??-??.md"), reverse=True):
+        try:
+            d = datetime.strptime(p.stem, "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if d >= cutoff:
+            out.append(p)
+    return out
+
+
+def find_l1_duplicate(content: str, days: int = None) -> dict | None:
+    """L1 事实级查重：最近 N 天 SoT 里是否已有**同内容**条目（忽略时间戳与 tags）。
 
     起因（2026-11-16 实测）：活跃会话文件每追加一次，memory_capture 的
     file_hash(mtime:size) 就变 → 整段对话被重新提取 → 同一事实反复写 L1。
     实测今早 45 秒内同一条内容写了 13 次；L2 服务端按相似度去重后回查为 0，
     核验便判「缺失」→ 假红灯。此处在写 L1 前挡掉完全同文本的重复。
 
+    2026-12-23：查重窗口从「当日」扩到最近 L1_DEDUP_DAYS 天（默认 7）。
+    实测 2026-12-21.md:20 的打印机事实与 2026-12-18.md:8 完全同文；
+    只查当天 → 12-21 又写进 L1 → L2 服务端相似度去重 → 回查 count=0 → 假 missing 红灯。
+
     注意：_line_sha() 哈希的是**整行含时间戳**，故不能直接用它比对；
     这里只对 content 做归一化比较，返回既有行的坐标与整行 sha（与账本口径一致）。
     """
     try:
-        lp = daily_log_path()
-        if not lp.exists():
-            return None
         target = norm_line(content)
         if not target:
             return None
-        lines = lp.read_text(encoding="utf-8").splitlines()
         pat = re.compile(r"^-\s+\S+(?:\s+\[[^\]]*\])?\s+(.*)$")
-        for i in range(len(lines) - 1, -1, -1):
-            m = pat.match(lines[i])
-            if not m:
-                continue
-            if norm_line(m.group(1)) == target:
-                return {"ref": f"{lp.name}:{i + 1}", "line": i + 1,
-                        "file": lp.name, "sha": _line_sha(lines[i]), "text": lines[i]}
+        for lp in _recent_daily_logs(L1_DEDUP_DAYS if days is None else days):
+            lines = lp.read_text(encoding="utf-8").splitlines()
+            for i in range(len(lines) - 1, -1, -1):
+                m = pat.match(lines[i])
+                if not m:
+                    continue
+                if norm_line(m.group(1)) == target:
+                    return {"ref": f"{lp.name}:{i + 1}", "line": i + 1,
+                            "file": lp.name, "sha": _line_sha(lines[i]), "text": lines[i]}
     except Exception:      # 查重失败不阻断写入（宁可重复，不可丢）
         return None
     return None
@@ -285,8 +304,42 @@ def near_dup_candidates(text: str, limit: int = 8) -> int:
                              # 等于把"我查不到"说成"最可能是重复"，正是要避免的那种"替异常找理由"）
 
 
+def find_same_in_l2(text: str) -> dict | None:
+    """L2 里是否已有**完全同文**节点（服务端相似度去重 → 本 session 回查为 0 的证据）。
+
+    2026-12-23：仅在 cnt==0 且内联重试耗尽后调用。与 near_dup_candidates 不同，
+    这里只认归一化后**完全相等**的文本，并返回该节点的 session_id —— 可审计的证据，
+    不是「我猜是重复」（旧做法把 cnt==0 一律标 dedup_skipped 已被复核推翻）。
+    返回 {"session_id": ..., "semantic_id": ..., "text": ...} 或 None。
+    """
+    try:
+        import re as _re
+        toks = _re.findall(r"[A-Za-z0-9_.\-]{4,}|[\u4e00-\u9fff]{2,}", text)
+        if not toks:
+            return None
+        probes = [t for t in sorted(set(toks), key=len) if 3 <= len(t) <= 12][:4]
+        if not probes:
+            probes = sorted(set(toks), key=len)[:2]
+        headers = {"X-API-Key": SEMANTIC_API_KEY} if SEMANTIC_API_KEY else {}
+        norm = lambda t: "".join((t or "").split()).lower()
+        target = norm(text)
+        for probe in probes:
+            url = (f"{SEMANTIC_BASE_URL}/api/v1/graphs/{SEMANTIC_GRAPH_ID}/search"
+                   f"?q={urllib.parse.quote(probe)}&limit=20")
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as r:
+                nodes = json.loads(r.read()).get("nodes", [])
+            for n in nodes:
+                if norm(n.get("text")) == target and n.get("session_id"):
+                    return {"session_id": n["session_id"],
+                            "semantic_id": n.get("semantic_id"),
+                            "text": n.get("text")}
+    except Exception:  # noqa: BLE001
+        return None
+    return None
+
+
 def append_ledger(ref: str, sha: str, l2_status: str, l2_session_id: str = "",
-                  content: str = "", dup_candidates=None) -> bool:
+                  content: str = "", dup_candidates=None, note: str = "") -> bool:
     """P1：写一条写入账本（append-only，best-effort，不阻断主流程）。"""
     entry = {
         "ts": now_iso(),
@@ -298,6 +351,8 @@ def append_ledger(ref: str, sha: str, l2_status: str, l2_session_id: str = "",
     }
     if dup_candidates is not None:
         entry["dup_candidates"] = dup_candidates
+    if note:
+        entry["note"] = note
     try:
         WRITE_LEDGER.parent.mkdir(parents=True, exist_ok=True)
         with open(WRITE_LEDGER, "a", encoding="utf-8") as f:
@@ -574,13 +629,25 @@ def remember(content: str, tags: list[str] = None, event_time: str = None,
                 print("[remember] 重试中回查失败，记为 %s，交由 dup_guard 追查" % l2_status,
                   file=sys.stderr)
             else:
-                l2_status = "failed"
-                results["semantic_index"] = False
-                results["dup_candidates"] = near_dup_candidates(content)
-                results["buffer"] = fallback_to_buffer(
-                content, tags, source_line=loc["ref"], sha=loc["sha"])
-                print("[remember] 重试 %d 次仍未落地，转缓冲区继续重试（近似候选 %s 个）"
-                  % (L2_INLINE_RETRY, results["dup_candidates"]), file=sys.stderr)
+                # 2026-12-23：cnt==0 不一定是丢 —— 也可能是服务端按相似度去重。
+                # 只有拿到「L2 已有完全同文节点」这份可审计证据，才记 dup_serverside
+                # （l2_session_id 指向那个已存在节点，dup_guard 可回查验证）；否则仍按 failed 告警。
+                _same = find_same_in_l2(content)
+                if _same:
+                    l2_status = "dup_serverside"
+                    results["semantic_index"] = True
+                    results["dup_serverside_sid"] = _same["session_id"]
+                    sid = _same["session_id"]
+                    print(f"[remember] ℹ️ L2 已有同文节点（{sid}）—— 服务端去重，记 dup_serverside",
+                          file=sys.stderr)
+                else:
+                    l2_status = "failed"
+                    results["semantic_index"] = False
+                    results["dup_candidates"] = near_dup_candidates(content)
+                    results["buffer"] = fallback_to_buffer(
+                    content, tags, source_line=loc["ref"], sha=loc["sha"])
+                    print("[remember] 重试 %d 次仍未落地，转缓冲区继续重试（近似候选 %s 个）"
+                      % (L2_INLINE_RETRY, results["dup_candidates"]), file=sys.stderr)
         else:
             l2_status = "failed"
             results["semantic_index"] = False

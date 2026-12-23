@@ -17,10 +17,23 @@ _DEFAULTS = {
 }
 
 
+def _cfg_paths():
+    """配置文件候选（按优先级）。
+
+    仓库默认 ~/.coremem/plugmem/config.json（coremem 自持）；在已部署的生产机上
+    直接跑仓库脚本时，回退读宿主的 ~/.plugmem/config/plugmem.json（同 schema），
+    避免为了跑脚本复制一份含密钥的配置（2026-12-23 统一权威数据根）。
+    """
+    return [
+        Path.home() / ".coremem" / "plugmem" / "config.json",
+        Path.home() / ".plugmem" / "config" / "plugmem.json",
+    ]
+
+
 def plugmem_cfg():
     file_cfg = {}
-    cfg_path = Path.home() / ".coremem" / "plugmem" / "config.json"
-    if cfg_path.exists():
+    cfg_path = next((p for p in _cfg_paths() if p.exists()), None)
+    if cfg_path is not None:
         raw = json.loads(cfg_path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             raise ValueError(f"{cfg_path} must contain a JSON object")
