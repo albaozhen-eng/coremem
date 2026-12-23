@@ -28,6 +28,7 @@ OUT_DIR = Path(os.environ.get("MEM_CHECKUP_HEALTH_DIR", HOME / ".coremem" / "hea
 OUT = OUT_DIR / "memory-health.json"
 
 CAPTURE_LOG = HOME / ".coremem/logs/memory_capture_30m.log"
+WD_STATE = HOME / ".coremem/logs/plugmem-watchdog.json"
 MEMORY_MD = HOME / ".coremem/MEMORY.md"
 BUFFER = HOME / ".coremem/data/memory_buffer.jsonl"
 PLUGMEM_ERR = HOME / ".plugmem/logs/service.err.log"
@@ -1135,6 +1136,38 @@ def probe_retrieval():
                            f"{probes} 项提问均正常返回" + tail)
 
 
+def probe_watchdog():
+    """外部 watchdog（launchd 每 30min）状态接入看板（2026-12-23）。
+
+    此前 plugmem-watchdog.sh 只写日志，没人读 → 进程挂掉/停写 6h 只能翻日志才知道。
+    现在 watchdog 把状态落盘到 plugmem-watchdog.json，这里读它：
+      ok                       → green
+      no_recent_files          → yellow（30 天内无数据文件，需人看）
+      stale/no_process/no_data → red
+      状态文件缺失              → yellow（record_only）
+      超过 2h 未刷新 → yellow；超过 8h → red（watchdog 自身停摆？）
+    """
+    try:
+        st = json.loads(WD_STATE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        return mo_common.check("watchdog", "外部 watchdog（进程/停写）", "yellow", None, "",
+                               f"尚无 watchdog 状态（{WD_STATE.name}）：{type(e).__name__}")
+    status = str(st.get("status") or "unknown")
+    detail = str(st.get("detail") or status)
+    age_s = st.get("age_seconds")
+    hours = round(age_s / 3600, 1) if isinstance(age_s, (int, float)) else None
+    state_age = age_h(WD_STATE)
+    if state_age is not None and state_age > 8:
+        return mo_common.check("watchdog", "外部 watchdog（进程/停写）", "red",
+                               round(state_age, 1), "h",
+                               f"watchdog 状态已 {round(state_age, 1)}h 未刷新（watchdog 自身停摆？）：{detail}")
+    level = {"ok": "green", "no_recent_files": "yellow",
+             "stale": "red", "no_process": "red", "no_data": "red"}.get(status, "yellow")
+    if level == "green" and state_age is not None and state_age > 2:
+        level = "yellow"
+    return mo_common.check("watchdog", "外部 watchdog（进程/停写）", level, hours, "h", detail)
+
+
 def probe_l2_recall():
     """语义层（L2）已知项召回（读 golden/reports/l2kis-*.json）。
 
@@ -1295,6 +1328,7 @@ def main():
         # 检索链路纯确定性零 LLM，探针不度量任何东西（假绿）。函数保留，
         # 将来若引入 LLM 检索再挂回。
         ("retrieval", probe_retrieval),
+        ("watchdog", probe_watchdog),
         ("l2_recall", probe_l2_recall),
         ("throughput", probe_throughput),
     ]
