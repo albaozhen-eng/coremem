@@ -7,12 +7,13 @@ from pathlib import Path
 
 def _index_version() -> str | None:
     data = Path(os.environ.get("MEM_DATA_DIR", Path.home() / ".coremem/data"))
+    mem = Path(os.environ.get("MEM_DAILY_NOTES_DIR", Path.home() / ".coremem/memory"))
     parts = []
-    for name in ("facts.db", "l1_prefix_index.json"):
-        p = data / name
+    # facts.db 在 memory 目录，l1_prefix_index.json 在 data 目录
+    for p in (mem / "facts.db", data / "l1_prefix_index.json"):
         try:
             st = p.stat()
-            parts.append(f"{name}:{st.st_size}:{st.st_mtime_ns}")
+            parts.append(f"{p.name}:{st.st_size}:{st.st_mtime_ns}")
         except OSError:
             pass
     return "|".join(parts) if parts else None
@@ -21,6 +22,12 @@ def _index_version() -> str | None:
 def _graph_id() -> str | None:
     if os.environ.get("MEM_SEMANTIC_GRAPH_ID"):
         return os.environ["MEM_SEMANTIC_GRAPH_ID"]
+    # 统一解析链（~/.coremem/plugmem/config.json → ~/.plugmem/config/plugmem.json）
+    try:
+        import plugmem_config
+        return plugmem_config.plugmem_cfg().get("graph_id") or None
+    except Exception:  # noqa: BLE001
+        pass
     p = Path.home() / ".coremem/plugmem/config.json"
     try:
         return json.loads(p.read_text()).get("defaultGraphId") or None
