@@ -32,7 +32,16 @@ CAPTURE_LOG = _paths.get("logs") / "memory_capture_30m.log"
 WD_STATE = _paths.get("logs") / "plugmem-watchdog.json"
 MEMORY_MD = _paths.get("memory_md")
 BUFFER = _paths.get("data") / "memory_buffer.jsonl"
-PLUGMEM_ERR = _paths.get("logs") / "service.err.log"
+def _plugmem_err_path():
+    # coremem layout: PlugMem service keeps its own root at ~/.plugmem/logs;
+    # plugmem layout: logs live under the single root.
+    if _paths.layout() == "plugmem":
+        return _paths.get("logs") / "service.err.log"
+    env = os.environ.get("MEM_PLUGMEM_ERR")
+    return Path(env) if env else Path.home() / ".plugmem" / "logs" / "service.err.log"
+
+
+PLUGMEM_ERR = _plugmem_err_path()
 PLUGMEM_DATA = _paths.get("plugmem_data")
 MEMORY_DIR = mo_common.MEMORY_DIR  # 统一路径源
 EVAL_DIR = MEMORY_DIR
@@ -537,11 +546,17 @@ def probe_dup_guard():
     # 每个 (ref, sha) 最近一次确认/退役的时间。2026-12-23：必须按 sha 精确定位
     # 到那一条缺失事件 —— 只按 ref 会误豁免同一行号后来变了的内容（sha 变了）。
     ack_ts = {}
+    legacy_ack_ts = {}
     for r in rows:
         if r.get("ref") and _ret(r):
-            _k = (r["ref"], r.get("sha") or "")
-            if r.get("ts", "") > ack_ts.get(_k, ""):
-                ack_ts[_k] = r.get("ts", "")
+            _sha = r.get("sha") or ""
+            if _sha:
+                _k = (r["ref"], _sha)
+                if r.get("ts", "") > ack_ts.get(_k, ""):
+                    ack_ts[_k] = r.get("ts", "")
+            elif any(m in (r.get("note") or "") for m in ("removed", "retired")):
+                # 兼容 2026-12-23 之前 --ack-missing 留下的无 sha 行（note 含 retired）
+                legacy_ack_ts[r["ref"]] = max(legacy_ack_ts.get(r["ref"], ""), r.get("ts", ""))
     for r in rows:
         if r.get("l2_status") in ("missing",) and r.get("ref") and not _ret(r):
             # seen 取该 ref **最近一次**缺失的时间，确认必须晚于它才算数
@@ -552,8 +567,11 @@ def probe_dup_guard():
     # sha 相同的确认；否则同一 ref 以后再次缺失 / 内容被改（sha 变）会被旧的确认行静默掉。
     for r in rows:
         _u = unacked.get(r.get("ref"))
-        if _u and _ret(r) and r.get("ts", "") >= _u.get("seen", "") \
-                and (r.get("sha") or "") == (_u.get("sha") or ""):
+        if not (_u and _ret(r) and r.get("ts", "") >= _u.get("seen", "")):
+            continue
+        _sha = r.get("sha") or ""
+        _legacy = (not _sha) and any(m in (r.get("note") or "") for m in ("removed", "retired"))
+        if _sha == (_u.get("sha") or "") or _legacy:
             unacked.pop(r["ref"], None)
     # Latest verified state wins: a later ok proves the write landed, so an earlier
     # missing entry must not remain a permanent red alert. A newer missing still wins.
@@ -611,8 +629,9 @@ def probe_dup_guard():
         # 曾经把这里按 l2_status == dedup_skipped 豁免（当作"预期去重"）。复核指出：
         # 客户端拿不出相似度证据，那个标签会把真实静默丢失一并掩盖。
         # 现在一律按「缺失」计并告警；如果账本带了 dup_candidates 线索，附在详情里供人判断。
-        if cnt == 0 and r.get("ts", "") <= ack_ts.get((r.get("ref"), r.get("sha") or ""), ""):
-            ok += 1; continue   # 已确认（--ack-missing）：按 (ref, sha) + 时间范围豁免
+        if cnt == 0 and (r.get("ts", "") <= ack_ts.get((r.get("ref"), r.get("sha") or ""), "")
+                         or r.get("ts", "") <= legacy_ack_ts.get(r.get("ref"), "")):
+            ok += 1; continue   # 已确认（--ack-missing）：按 (ref, sha) + 时间范围豁免（兼容旧无 sha ack）
         if cnt == 0:
             lost += 1
             # 复核指出（第三轮）：原先只把账本里 l2_status=="missing" 的行收进累积集合，

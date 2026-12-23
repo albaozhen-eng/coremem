@@ -29,6 +29,9 @@ with tempfile.TemporaryDirectory(prefix="coremem-ackscope-") as d:
         ("2026-01-01T00:00:00+00:00", "2026-01-01.md:2", "missing", "sid-2", "sha2-old", ""),
         ("2026-01-01T01:00:00+00:00", "2026-01-01.md:2", "ack", "", "sha2-old", "ack"),
         ("2026-01-01T02:00:00+00:00", "2026-01-01.md:2", "missing", "sid-2b", "sha2-new", ""),
+        # 3) 旧版 --ack-missing（无 sha、note retired）应兼容清除其后的同 ref 缺失
+        ("2026-01-01T00:00:00+00:00", "2026-01-01.md:3", "missing", "sid-3", "sha3", ""),
+        ("2026-01-01T01:00:00+00:00", "2026-01-01.md:3", "ack", "", "", "retired: 已人工确认（legacy）"),
     ]
     ledger = data / "write_ledger.jsonl"
     with ledger.open("w") as f:
